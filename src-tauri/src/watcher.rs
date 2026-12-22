@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use notify::RecommendedWatcher;
 use notify::RecursiveMode;
-use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
+use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventBatch, Debouncer};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Runtime};
 
@@ -37,14 +37,6 @@ pub fn init<R: Runtime>(app: AppHandle<R>) -> Arc<WatcherState> {
     let debouncer = new_debouncer(
         DEBOUNCE_INTERVAL,
         move |result: DebounceEventResult| {
-            let events = match result {
-                Ok(events) => events,
-                Err(errors) => {
-                    log::error!("file watcher error: {errors:?}");
-                    return;
-                }
-            };
-
             let now = Instant::now();
             let mut to_emit: HashSet<PathBuf> = HashSet::new();
 
@@ -52,6 +44,16 @@ pub fn init<R: Runtime>(app: AppHandle<R>) -> Arc<WatcherState> {
                 Ok(set) => set.clone(),
                 Err(error) => {
                     log::error!("watcher.watched lock poisoned: {error}");
+                    return;
+                }
+            };
+
+            let paths: Vec<_> = match result {
+                Ok(DebouncedEventBatch::Events(events)) => events.into_iter().map(|event| event.path).collect(),
+                Ok(DebouncedEventBatch::Rescan) => watched_set.iter().cloned().collect(),
+                Ok(_) => return,
+                Err(error) => {
+                    log::error!("file watcher error: {error:?}");
                     return;
                 }
             };
@@ -67,10 +69,10 @@ pub fn init<R: Runtime>(app: AppHandle<R>) -> Arc<WatcherState> {
 
                 self_writes_map.retain(|_, instant| now.duration_since(*instant) < SELF_WRITE_SUPPRESSION);
 
-                for event in events {
-                    let canonical = match std::fs::canonicalize(&event.path) {
+                for path in paths {
+                    let canonical = match std::fs::canonicalize(&path) {
                         Ok(path) => path,
-                        Err(_) => event.path.clone(),
+                        Err(_) => path,
                     };
 
                     if !watched_set.contains(&canonical) {

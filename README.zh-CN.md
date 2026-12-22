@@ -100,8 +100,8 @@ npm run tauri:dev
 
 ## 发布流程
 
-- 打包 CI 仅面向发布流程触发。
-- macOS 构建工作流仅在 `release` 分支提交和 `v*` tag 推送时触发（常规 `master` 提交不触发）。
+- Windows、macOS 和 Linux 支持推送到 `release` 分支、推送 `v*` 标签或手动触发构建。标签构建会将安装包上传至 GitHub Releases。
+- Linux 下执行 `npm run tauri -- build` 可在 `src-tauri/target/release/bundle/` 生成 DEB、RPM 和 AppImage。CI 构建 x86_64 版本。
 - tag 触发构建时，应用 About 版本会与 tag 版本自动同步。
 
 ## 许可证

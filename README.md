@@ -100,8 +100,8 @@ The project is in alpha-stage development. It already supports basic Markdown ed
 
 ## Release Workflow
 
-- Packaging CI is intentionally scoped to release flow only.
-- macOS build workflow is triggered by `release` branch pushes and `v*` tags (not by regular `master` pushes).
+- Windows, macOS and Linux builds run on pushes to `release`, on `v*` tags, or by manual dispatch. Tags publish the packages to GitHub Releases.
+- On Linux, run `npm run tauri -- build` to generate DEB, RPM and AppImage files under `src-tauri/target/release/bundle/`. CI builds x86_64 packages.
 - About/version metadata is synchronized from release tag versions during tag-based builds.
 
 ## License

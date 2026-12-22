@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.1.3 - 2026-12-22
+
+- Add Linux x86_64 packages in DEB, RPM and AppImage formats.
+- Update frontend and native dependencies to address known security advisories.
+
 ## 0.1.2 - 2026-11-26
 
 - Keep pending saves associated with their original tab and preserve edits made during a save.

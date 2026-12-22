@@ -4,7 +4,9 @@ use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::IpAddr;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use std::sync::LazyLock;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1300,12 +1302,22 @@ fn public_image_address(ip: IpAddr) -> bool {
     !EXCLUDED.iter().any(|net| net.contains(&ip))
 }
 
-fn resolve_public_image_host(host: &str) -> io::Result<Vec<SocketAddr>> {
-    let addresses: Vec<_> = host.to_socket_addrs()?.collect();
-    if addresses.is_empty() || addresses.iter().any(|addr| !public_image_address(addr.ip())) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Expected a public image host"));
+#[derive(Debug)]
+struct PublicImageResolver;
+
+impl Resolver for PublicImageResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
+        if addresses.is_empty() || addresses.iter().any(|addr| !public_image_address(addr.ip())) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Expected a public image host").into());
+        }
+        Ok(addresses)
     }
-    Ok(addresses)
 }
 
 /// Downloads a remote http(s) image into the document's scoped assets folder.
@@ -1325,28 +1337,29 @@ fn download_remote_image(
         return Err("Only http and https image URLs can be downloaded".to_string());
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .try_proxy_from_env(false)
-        .resolver(resolve_public_image_host)
-        .timeout_connect(std::time::Duration::from_secs(15))
-        .timeout_read(std::time::Duration::from_secs(30))
+    let config = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .timeout_recv_body(Some(std::time::Duration::from_secs(30)))
+        .timeout_recv_response(Some(std::time::Duration::from_secs(30)))
         .build();
+    let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), PublicImageResolver);
 
     let response = agent
         .get(trimmed)
         .call()
         .map_err(|error| format!("Download failed: {error}"))?;
 
-    let content_type_ext = image_extension_for_content_type(response.content_type());
+    let content_type_ext = image_extension_for_content_type(response.body().mime_type().unwrap_or_default());
     if content_type_ext.is_none() {
         return Err(format!(
             "Remote resource is not a supported image (Content-Type: {})",
-            response.content_type()
+            response.body().mime_type().unwrap_or_default()
         ));
     }
 
     let mut bytes: Vec<u8> = Vec::new();
-    let mut reader = response.into_reader().take((MAX_REMOTE_IMAGE_BYTES + 1) as u64);
+    let mut reader = response.into_body().into_reader().take((MAX_REMOTE_IMAGE_BYTES + 1) as u64);
     reader
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
@@ -1562,7 +1575,11 @@ fn resolve_document_asset_scope(markdown_path: &Path) -> Result<(PathBuf, PathBu
         .and_then(|name| name.to_str())
         .ok_or_else(|| "Invalid document file name".to_string())?;
     // The dot keeps this namespace disjoint from every legacy sanitized stem.
-    let scoped_asset_name = format!("doc.{:x}", Sha256::digest(name.as_bytes()));
+    use std::fmt::Write as _;
+    let mut scoped_asset_name = String::from("doc.");
+    for byte in Sha256::digest(name.as_bytes()) {
+        write!(scoped_asset_name, "{byte:02x}").expect("writing to a String cannot fail");
+    }
     for directory in [document_dir.join("assets"), document_dir.join("assets").join(&scoped_asset_name)] {
         match fs::symlink_metadata(&directory) {
             Ok(metadata) if !metadata.is_dir() => return Err("Expected a regular assets directory".into()),
@@ -1664,6 +1681,7 @@ mod asset_scope_tests {
             .map(|name| resolve_document_asset_scope(&Path::new("docs").join(name)).unwrap().1)
             .collect();
         assert_eq!(scopes.len(), 5);
+        assert!(scopes.contains(&Path::new("docs/assets").join("doc.34f9b7e75cfd9bd76744d21b15f0788cb9410bf514dd83672b6c46302ce731cf")));
         for path in scopes {
             let name = path.file_name().unwrap().to_str().unwrap();
             assert_ne!(name, sanitize_asset_segment(name));
@@ -1715,12 +1733,17 @@ mod document_safety_tests {
 
     #[test]
     fn downloads_only_connect_to_public_addresses() {
+        let config = ureq::Agent::config_builder().proxy(None).build();
+        let resolve = |host: &str| {
+            let uri = format!("https://{host}/").parse().unwrap();
+            PublicImageResolver.resolve(&uri, &config, NextTimeout::default())
+        };
         for host in ["127.0.0.1:80", "10.0.0.1:80", "169.254.1.1:80", "100.64.0.1:80",
                      "[::1]:80", "[::ffff:127.0.0.1]:80", "[fc00::1]:80", "[2002::1]:80"] {
-            assert!(resolve_public_image_host(host).is_err(), "{host}");
+            assert!(resolve(host).is_err(), "{host}");
         }
         for host in ["1.1.1.1:443", "[2606:4700:4700::1111]:443"] {
-            assert_eq!(resolve_public_image_host(host).unwrap().len(), 1);
+            assert!(resolve(host).is_ok());
         }
     }
 }
